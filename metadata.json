@@ -1,0 +1,8 @@
+{
+  "name": "VayuRaksha AI",
+  "description": "Urban Air Quality & Winter Smog Assistant for Indian households and communities with live Open-Meteo AQI, exposure calculators, low-emission routine swaps, indoor air fixes, and bilingual RWA action kits.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
