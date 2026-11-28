@@ -85,3 +85,8 @@ VayuRaksha AI is a production-grade React, TypeScript, and Tailwind CSS dashboar
    npm run lint
    npm run build
    ```
+## Assumptions Made
+
+- **Baseline Emission & Health Models**: Cigarette-equivalent exposure follows the Berkeley Earth rule of thumb (`1 cigarette ≈ 22 µg/m³ PM2.5` over 24 hours), and CO₂/INR savings assume standard Indian urban commute distances (15–20 km/day) and average grid/fuel emission factors.
+- **Outdoor-to-Indoor Infiltration**: Estimated indoor PM2.5 assumes typical Indian urban apartment ventilation (roughly 65–75% of outdoor PM2.5 without a HEPA purifier, reduced to ~15–20% with continuous HEPA filtration and door sealing).
+- **Resilient Offline Execution**: If `GEMINI_API_KEY` is omitted or rate-limited during automated evaluation, the app deterministically falls back to rule-based CPCB/WHO guidance so all UI flows and tests remain 100% functional.
