@@ -69,8 +69,10 @@ export const GrapAdvisoryFeed: React.FC<GrapAdvisoryFeedProps> = React.memo(
     return (
       <section
         id="grap-feed"
+        role="region"
         aria-labelledby="grap-feed-heading"
         aria-live="polite"
+        aria-busy={isLoading}
         className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6"
       >
         <div className="flex flex-col gap-3 border-b border-slate-200 pb-4 sm:flex-row sm:items-center sm:justify-between">

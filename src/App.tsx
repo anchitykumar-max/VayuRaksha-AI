@@ -1,13 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { ShieldCheck } from 'lucide-react';
-import { CommunityModal } from './components/CommunityModal';
 import { GrapAdvisoryFeed } from './components/GrapAdvisoryFeed';
 import { Header } from './components/Header';
 import { ImpactDashboard } from './components/ImpactDashboard';
 import { ProfilerForm } from './components/ProfilerForm';
-import { SafeZoneExplorer } from './components/SafeZoneExplorer';
 import { ScenarioBar } from './components/ScenarioBar';
-import { VayuMitraChat } from './components/VayuMitraChat';
 import { SCENARIO_PRESETS, UI_COPY } from './data/citiesAndPresets';
 import {
   buildReadingFromPreset,
@@ -32,6 +29,24 @@ import {
   validateHouseholdProfile,
 } from './utils/security';
 
+const SafeZoneExplorer = lazy(() =>
+  import('./components/SafeZoneExplorer').then((mod) => ({
+    default: mod.SafeZoneExplorer,
+  }))
+);
+
+const CommunityModal = lazy(() =>
+  import('./components/CommunityModal').then((mod) => ({
+    default: mod.CommunityModal,
+  }))
+);
+
+const VayuMitraChat = lazy(() =>
+  import('./components/VayuMitraChat').then((mod) => ({
+    default: mod.VayuMitraChat,
+  }))
+);
+
 const PREFERENCES_STORAGE_KEY = 'user_preferences';
 
 interface StoredPreferences {
@@ -42,7 +57,7 @@ interface StoredPreferences {
 
 const DEFAULT_PRESET = SCENARIO_PRESETS[0];
 
-export default function App() {
+export default function App(): React.JSX.Element {
   const [language, setLanguage] = useState<Language>('en');
   const [activePresetId, setActivePresetId] = useState<string | null>(DEFAULT_PRESET.id);
   const [profile, setProfile] = useState<HouseholdProfile>(() =>
@@ -65,6 +80,13 @@ export default function App() {
 
   const encryptionStatus = useMemo(() => getEncryptionStatus(), []);
   const copy = UI_COPY[language];
+
+  // Keep <html lang="..."> synchronized for screen readers
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.lang = language;
+    }
+  }, [language]);
 
   // Hydrate 256-bit AES-GCM encrypted local preferences on mount
   useEffect(() => {
@@ -112,7 +134,7 @@ export default function App() {
       targetProfile: HouseholdProfile,
       targetReading: AirQualityReading,
       targetLanguage: Language
-    ) => {
+    ): Promise<void> => {
       setAdvice(buildDeterministicAdvice(targetProfile, targetReading, targetLanguage));
       setIsGeneratingAdvice(true);
       try {
@@ -126,7 +148,7 @@ export default function App() {
   );
 
   const handleLanguageChange = useCallback(
-    (nextLang: Language) => {
+    (nextLang: Language): void => {
       if (nextLang === language) {
         return;
       }
@@ -137,7 +159,7 @@ export default function App() {
   );
 
   const handleSelectPreset = useCallback(
-    (preset: ScenarioPreset) => {
+    (preset: ScenarioPreset): void => {
       const cleanProfile = validateHouseholdProfile(preset.profile);
       const presetReading = buildReadingFromPreset(preset);
       setActivePresetId(preset.id);
@@ -149,13 +171,13 @@ export default function App() {
     [language, runAdviceGeneration]
   );
 
-  const handleProfileChange = useCallback((nextProfile: HouseholdProfile) => {
+  const handleProfileChange = useCallback((nextProfile: HouseholdProfile): void => {
     setActivePresetId(null);
     setProfile(nextProfile);
   }, []);
 
   const handleCityChange = useCallback(
-    async (cityId: CityId) => {
+    async (cityId: CityId): Promise<void> => {
       const nextProfile: HouseholdProfile = { ...profile, cityId };
       setActivePresetId(null);
       setProfile(nextProfile);
@@ -171,7 +193,7 @@ export default function App() {
     [profile, language]
   );
 
-  const handleRefreshLiveAqi = useCallback(async () => {
+  const handleRefreshLiveAqi = useCallback(async (): Promise<void> => {
     setIsFetchingAqi(true);
     setActivePresetId(null);
     try {
@@ -183,11 +205,11 @@ export default function App() {
     }
   }, [profile, language, runAdviceGeneration]);
 
-  const handleGeneratePlan = useCallback(() => {
+  const handleGeneratePlan = useCallback((): void => {
     void runAdviceGeneration(profile, reading, language);
   }, [profile, reading, language, runAdviceGeneration]);
 
-  const handleWipeEncryptedData = useCallback(() => {
+  const handleWipeEncryptedData = useCallback((): void => {
     secureStorage.clearAll();
     clearAqiMemoryCache();
     const resetProfile = validateHouseholdProfile(DEFAULT_PRESET.profile);
@@ -201,21 +223,21 @@ export default function App() {
     setTimeout(() => setStatusNotice(null), 4500);
   }, []);
 
-  const handleOpenRwaModal = useCallback(() => {
+  const handleOpenRwaModal = useCallback((): void => {
     setIsRwaModalOpen(true);
   }, []);
 
-  const handleCloseRwaModal = useCallback(() => {
+  const handleCloseRwaModal = useCallback((): void => {
     setIsRwaModalOpen(false);
   }, []);
 
   return (
-    <div id="top" className="min-h-screen bg-slate-50 text-slate-900">
+    <div id="top" lang={language === 'hi' ? 'hi' : 'en'} className="min-h-screen bg-slate-50 text-slate-900">
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-slate-900 focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:text-white"
       >
-        Skip to main content
+        {language === 'hi' ? 'मुख्य सामग्री पर जाएं' : 'Skip to main content'}
       </a>
 
       <Header
@@ -228,10 +250,12 @@ export default function App() {
 
       <main
         id="main-content"
+        tabIndex={-1}
         className="mx-auto max-w-[1360px] space-y-6 px-4 py-6 pb-20 sm:px-6 lg:px-8 lg:py-8"
       >
         {/* Workspace Toolbar: Page Title + Bilingual Switch */}
         <section
+          role="region"
           aria-label="Workspace controls"
           className="flex flex-col gap-4 border-b border-slate-200 pb-6 md:flex-row md:items-end md:justify-between"
         >
@@ -336,13 +360,28 @@ export default function App() {
           </div>
         </div>
 
-        {/* Full-Width Interactive Google Maps AQI & Safe-Zone Explorer */}
-        <SafeZoneExplorer
-          selectedCityId={profile.cityId}
-          activeReading={reading}
-          language={language}
-          onSelectCity={(cityId) => void handleCityChange(cityId)}
-        />
+        {/* Lazy-Loaded Interactive Google Maps AQI & Safe-Zone Explorer */}
+        <Suspense
+          fallback={
+            <section
+              role="region"
+              aria-busy="true"
+              aria-label="Loading Safe-Zone Explorer"
+              className="rounded-xl border border-slate-200 bg-white p-6 text-sm text-slate-600"
+            >
+              {language === 'hi'
+                ? 'सुरक्षित क्षेत्र मानचित्र लोड हो रहा है...'
+                : 'Loading interactive AQI hotspot map & safe zones...'}
+            </section>
+          }
+        >
+          <SafeZoneExplorer
+            selectedCityId={profile.cityId}
+            activeReading={reading}
+            language={language}
+            onSelectCity={(cityId) => void handleCityChange(cityId)}
+          />
+        </Suspense>
       </main>
 
       <footer className="mt-12 border-t border-slate-200 bg-white">
@@ -352,19 +391,25 @@ export default function App() {
         </div>
       </footer>
 
-      <CommunityModal
-        isOpen={isRwaModalOpen}
-        language={language}
-        rwaKit={advice.rwaActionKit}
-        onClose={handleCloseRwaModal}
-      />
+      {isRwaModalOpen && (
+        <Suspense fallback={null}>
+          <CommunityModal
+            isOpen={isRwaModalOpen}
+            language={language}
+            rwaKit={advice.rwaActionKit}
+            onClose={handleCloseRwaModal}
+          />
+        </Suspense>
+      )}
 
-      {/* Collapsible Context-Aware VayuMitra AI Chatbot */}
-      <VayuMitraChat
-        profile={profile}
-        reading={reading}
-        language={language}
-      />
+      {/* Lazy-Loaded Context-Aware VayuMitra AI Chatbot */}
+      <Suspense fallback={null}>
+        <VayuMitraChat
+          profile={profile}
+          reading={reading}
+          language={language}
+        />
+      </Suspense>
     </div>
   );
 }

@@ -165,7 +165,9 @@ export const SafeZoneExplorer: React.FC<SafeZoneExplorerProps> = React.memo(
     return (
       <section
         id="safe-zones"
+        role="region"
         aria-labelledby="safe-zones-heading"
+        aria-busy={isLoading}
         className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6"
       >
         <div className="flex flex-col gap-3 border-b border-slate-200 pb-4 lg:flex-row lg:items-center lg:justify-between">

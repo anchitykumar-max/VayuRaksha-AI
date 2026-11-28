@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import express from 'express';
+import express, { type Request, type Response } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, Type } from '@google/genai';
@@ -47,6 +47,30 @@ function getGenAIClient(): GoogleGenAI | null {
       },
     },
   });
+}
+
+function enforceRateAndClient(
+  req: Request,
+  res: Response,
+  unavailableMsg: string
+): GoogleGenAI | null {
+  const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+  const limiter = getClientLimiter(clientIp);
+  if (!limiter.recordCall()) {
+    res.status(429).json({
+      error: 'Rate limit exceeded. Please retry shortly.',
+      retryAfterMs: limiter.getRetryAfterMs(),
+    });
+    return null;
+  }
+
+  const ai = getGenAIClient();
+  if (!ai) {
+    res.status(503).json({ error: unavailableMsg });
+    return null;
+  }
+
+  return ai;
 }
 
 const adviceResponseSchema = {
@@ -172,68 +196,119 @@ function classifyPlaceCategory(title: string): 'park' | 'metro' | 'shelter' {
   return 'shelter';
 }
 
-async function startServer(): Promise<void> {
-  const app = express();
-  app.disable('x-powered-by');
-  app.use(express.json({ limit: '48kb' }));
+function extractGroundedPlaces(
+  rawChunks: readonly RawGroundingChunk[],
+  cityName: string,
+  language: 'en' | 'hi'
+): Array<{
+  id: string;
+  title: string;
+  uri: string;
+  category: 'park' | 'metro' | 'shelter';
+  note: string;
+  reviewSnippets: string[];
+}> {
+  const seenUris = new Set<string>();
+  const results: Array<{
+    id: string;
+    title: string;
+    uri: string;
+    category: 'park' | 'metro' | 'shelter';
+    note: string;
+    reviewSnippets: string[];
+  }> = [];
 
-  app.use((_req, res, next) => {
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    next();
-  });
-
-  app.get('/api/health', (_req, res) => {
-    res.json({ status: 'ok' });
-  });
-
-  // 1. Structured 5-Card Action Plan Endpoint
-  app.post('/api/advice', async (req, res) => {
-    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
-    const limiter = getClientLimiter(clientIp);
-    if (!limiter.recordCall()) {
-      res.status(429).json({
-        error: 'Rate limit exceeded. Please retry shortly.',
-        retryAfterMs: limiter.getRetryAfterMs(),
-      });
-      return;
+  for (let idx = 0; idx < rawChunks.length && results.length < 9; idx += 1) {
+    const mapsChunk = rawChunks[idx]?.maps;
+    const uri = mapsChunk?.uri?.trim() ?? '';
+    if (!uri || !isSafeExternalUrl(uri) || seenUris.has(uri)) {
+      continue;
     }
+    seenUris.add(uri);
+    const title = sanitizeText(mapsChunk?.title, 100) || `${cityName} Safe Zone ${idx + 1}`;
+    const snippets = (mapsChunk?.placeAnswerSources?.reviewSnippets ?? [])
+      .map((s) => sanitizeText(s.content ?? s.text, 180))
+      .filter(Boolean)
+      .slice(0, 2);
 
-    const ai = getGenAIClient();
-    if (!ai) {
-      res.status(503).json({
-        error: 'AI advisory service is currently using local calculation mode.',
-      });
-      return;
+    results.push({
+      id: `gmaps-${results.length + 1}`,
+      title,
+      uri,
+      category: classifyPlaceCategory(title),
+      note:
+        snippets[0] ||
+        (language === 'hi'
+          ? 'Google Maps द्वारा सत्यापित स्थान'
+          : 'Verified place via Google Maps Grounding'),
+      reviewSnippets: snippets,
+    });
+  }
+
+  return results;
+}
+
+function extractWebSources(
+  rawChunks: readonly RawGroundingChunk[]
+): Array<{ title: string; uri: string }> {
+  const seen = new Set<string>();
+  const sources: Array<{ title: string; uri: string }> = [];
+
+  for (const chunk of rawChunks) {
+    const uri = chunk.web?.uri?.trim() ?? '';
+    if (!uri || !isSafeExternalUrl(uri) || seen.has(uri)) {
+      continue;
     }
-
-    const body = req.body as Record<string, unknown> | undefined;
-    if (!body || typeof body !== 'object') {
-      res.status(400).json({ error: 'Invalid request payload.' });
-      return;
+    seen.add(uri);
+    sources.push({
+      title: sanitizeText(chunk.web?.title, 100) || 'Verified News Source',
+      uri,
+    });
+    if (sources.length >= 6) {
+      break;
     }
+  }
 
-    const profile = validateHouseholdProfile(body.profile);
-    const language = body.language === 'hi' ? 'hi' : 'en';
-    const readingObj = (body.reading ?? {}) as Record<string, unknown>;
+  return sources;
+}
 
-    const pm25 = sanitizeNumber(readingObj.pm25, 0, 1200, 180);
-    const pm10 = sanitizeNumber(readingObj.pm10, 0, 1800, 290);
-    const no2 = sanitizeNumber(readingObj.no2, 0, 800, 65);
-    const indianAqi = sanitizeNumber(readingObj.indianAqi, 0, 500, 320);
-    const cityName =
-      sanitizeText(language === 'hi' ? readingObj.cityNameHi : readingObj.cityNameEn, 80) ||
-      profile.cityId;
+async function handleAdviceRequest(req: Request, res: Response): Promise<void> {
+  const ai = enforceRateAndClient(
+    req,
+    res,
+    'AI advisory service is currently using local calculation mode.'
+  );
+  if (!ai) {
+    return;
+  }
 
-    const baselineObj = (body.baselineMetrics ?? {}) as Record<string, unknown>;
-    const cigarettes = sanitizeNumber(
-      baselineObj.cigarettesEquivalent,
-      0,
-      60,
-      Math.round((pm25 / 22) * 10) / 10
-    );
+  const body = req.body as Record<string, unknown> | undefined;
+  if (!body || typeof body !== 'object') {
+    res.status(400).json({ error: 'Invalid request payload.' });
+    return;
+  }
 
-    const promptText = `
+  const profile = validateHouseholdProfile(body.profile);
+  const language: 'en' | 'hi' = body.language === 'hi' ? 'hi' : 'en';
+  const readingObj = (body.reading ?? {}) as Record<string, unknown>;
+
+  const pm25 = sanitizeNumber(readingObj.pm25, 0, 1200, 180);
+  const pm10 = sanitizeNumber(readingObj.pm10, 0, 1800, 290);
+  const no2 = sanitizeNumber(readingObj.no2, 0, 800, 65);
+  const indianAqi = sanitizeNumber(readingObj.indianAqi, 0, 500, 320);
+  const cityName =
+    sanitizeText(language === 'hi' ? readingObj.cityNameHi : readingObj.cityNameEn, 80) ||
+    profile.cityId;
+
+  const baselineObj = (body.baselineMetrics ?? {}) as Record<string, unknown>;
+  const cigarettes = sanitizeNumber(
+    baselineObj.cigarettesEquivalent,
+    0,
+    60,
+    Math.round((pm25 / 22) * 10) / 10
+  );
+
+  const promptText = `
 Generate a hyper-local, medically grounded Indian winter smog action plan for this household:
 - City / Station: ${cityName}
 - Live Air Quality: Indian NAQI ${indianAqi}, PM2.5 ${pm25} ug/m3, PM10 ${pm10} ug/m3, NO2 ${no2} ug/m3
@@ -254,240 +329,171 @@ Requirements:
 6. In rwaActionKit, ALWAYS write BOTH whatsappNoticeEn (in English) AND whatsappNoticeHi (in natural Hindi Devanagari) as ready-to-paste WhatsApp circulars for the RWA to stop leaf/waste burning and launch carpooling.
 `;
 
-    try {
-      const response = await ai.models.generateContent({
-        model: GEMINI_MODEL,
-        contents: promptText,
-        config: {
-          systemInstruction:
-            'You are VayuRaksha AI, an Indian environmental health specialist and urban air quality advisor. Return strictly valid JSON adhering to the provided schema. Never include HTML tags or markdown code fences.',
-          responseMimeType: 'application/json',
-          responseSchema: adviceResponseSchema,
-        },
-      });
+  try {
+    const response = await ai.models.generateContent({
+      model: GEMINI_MODEL,
+      contents: promptText,
+      config: {
+        systemInstruction:
+          'You are VayuRaksha AI, an Indian environmental health specialist and urban air quality advisor. Return strictly valid JSON adhering to the provided schema. Never include HTML tags or markdown code fences.',
+        responseMimeType: 'application/json',
+        responseSchema: adviceResponseSchema,
+      },
+    });
 
-      const rawText = response.text?.trim();
-      if (!rawText) {
-        res.status(502).json({ error: 'Upstream service returned an empty response.' });
-        return;
-      }
-
-      const parsed = JSON.parse(rawText) as Record<string, unknown>;
-      res.json({ advice: parsed });
-    } catch (error) {
-      res.status(502).json({
-        error: redactSensitiveError(error, 'Unable to generate live AI advisory right now.'),
-      });
-    }
-  });
-
-  // 2. Google Maps Grounding: AQI Hotspots & Nearby Clean-Air Parks, Metro Stations & Shelters
-  app.post('/api/maps-safe-zones', async (req, res) => {
-    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
-    const limiter = getClientLimiter(clientIp);
-    if (!limiter.recordCall()) {
-      res.status(429).json({ error: 'Rate limit exceeded. Please wait a moment.' });
+    const rawText = response.text?.trim();
+    if (!rawText) {
+      res.status(502).json({ error: 'Upstream service returned an empty response.' });
       return;
     }
 
-    const ai = getGenAIClient();
-    if (!ai) {
-      res.status(503).json({
-        error: 'Maps grounding is unavailable; showing verified safe-zone directory.',
-      });
-      return;
-    }
+    const parsed = JSON.parse(rawText) as Record<string, unknown>;
+    res.json({ advice: parsed });
+  } catch (error) {
+    res.status(502).json({
+      error: redactSensitiveError(error, 'Unable to generate live AI advisory right now.'),
+    });
+  }
+}
 
-    const body = (req.body ?? {}) as Record<string, unknown>;
-    const cityName = sanitizeText(body.cityName, 80) || 'New Delhi';
-    const latitude = sanitizeNumber(body.latitude, 6, 38, 28.6139);
-    const longitude = sanitizeNumber(body.longitude, 68, 98, 77.209);
-    const language = body.language === 'hi' ? 'hi' : 'en';
-    const currentAqi = sanitizeNumber(body.indianAqi, 0, 500, 320);
+async function handleMapsSafeZonesRequest(req: Request, res: Response): Promise<void> {
+  const ai = enforceRateAndClient(
+    req,
+    res,
+    'Maps grounding is unavailable; showing verified safe-zone directory.'
+  );
+  if (!ai) {
+    return;
+  }
 
-    const prompt =
-      language === 'hi'
-        ? `${cityName} (वर्तमान AQI ${currentAqi}) के आसपास 3 प्रमुख स्वच्छ-हवा वाले बड़े पार्क/जैव विविधता पार्क, 3 नजदीकी मेट्रो स्टेशन (कम-उत्सर्जन यात्रा के लिए) और 2 एयर-कंडीशन्ड इनडोर पब्लिक शेल्टर/पुस्तकालय/अस्पताल बताएं। संक्षिप्त और व्यावहारिक हिंदी में लिखें।`
-        : `Near ${cityName} (current Indian AQI ${currentAqi}), identify 3 major green lungs/biodiversity parks (for midday low-inversion visits), 3 nearby Metro stations for low-emission commuting, and 2 public indoor air-conditioned shelters/hospitals/libraries for acute smog relief. Keep guidance concise and practical.`;
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const cityName = sanitizeText(body.cityName, 80) || 'New Delhi';
+  const latitude = sanitizeNumber(body.latitude, 6, 38, 28.6139);
+  const longitude = sanitizeNumber(body.longitude, 68, 98, 77.209);
+  const language: 'en' | 'hi' = body.language === 'hi' ? 'hi' : 'en';
+  const currentAqi = sanitizeNumber(body.indianAqi, 0, 500, 320);
 
-    try {
-      const response = await ai.models.generateContent({
-        model: GEMINI_MODEL,
-        contents: prompt,
-        config: {
-          tools: [{ googleMaps: {} }],
-          toolConfig: {
-            retrievalConfig: {
-              latLng: {
-                latitude,
-                longitude,
-              },
-            },
+  const prompt =
+    language === 'hi'
+      ? `${cityName} (वर्तमान AQI ${currentAqi}) के आसपास 3 प्रमुख स्वच्छ-हवा वाले बड़े पार्क/जैव विविधता पार्क, 3 नजदीकी मेट्रो स्टेशन (कम-उत्सर्जन यात्रा के लिए) और 2 एयर-कंडीशन्ड इनडोर पब्लिक शेल्टर/पुस्तकालय/अस्पताल बताएं। संक्षिप्त और व्यावहारिक हिंदी में लिखें।`
+      : `Near ${cityName} (current Indian AQI ${currentAqi}), identify 3 major green lungs/biodiversity parks (for midday low-inversion visits), 3 nearby Metro stations for low-emission commuting, and 2 public indoor air-conditioned shelters/hospitals/libraries for acute smog relief. Keep guidance concise and practical.`;
+
+  try {
+    const response = await ai.models.generateContent({
+      model: GEMINI_MODEL,
+      contents: prompt,
+      config: {
+        tools: [{ googleMaps: {} }],
+        toolConfig: {
+          retrievalConfig: {
+            latLng: { latitude, longitude },
           },
         },
-      });
+      },
+    });
 
-      const summaryText = sanitizeText(response.text ?? '', 1200);
-      const rawChunks = (response.candidates?.[0]?.groundingMetadata?.groundingChunks ??
-        []) as RawGroundingChunk[];
+    const summaryText = sanitizeText(response.text ?? '', 1200);
+    const rawChunks = (response.candidates?.[0]?.groundingMetadata?.groundingChunks ??
+      []) as RawGroundingChunk[];
+    const places = extractGroundedPlaces(rawChunks, cityName, language);
 
-      const seenUris = new Set<string>();
-      const places = rawChunks
-        .filter((chunk) => Boolean(chunk.maps?.uri && isSafeExternalUrl(chunk.maps.uri)))
-        .map((chunk, idx) => {
-          const uri = chunk.maps?.uri?.trim() ?? '';
-          const title = sanitizeText(chunk.maps?.title, 100) || `${cityName} Safe Zone ${idx + 1}`;
-          const snippets = (chunk.maps?.placeAnswerSources?.reviewSnippets ?? [])
-            .map((s) => sanitizeText(s.content ?? s.text, 180))
-            .filter(Boolean)
-            .slice(0, 2);
+    res.json({
+      summaryText,
+      places,
+      fetchedAt: new Date().toISOString(),
+    });
+  } catch (error) {
+    res.status(502).json({
+      error: redactSensitiveError(error, 'Unable to load Google Maps grounding data right now.'),
+    });
+  }
+}
 
-          return {
-            id: `gmaps-${idx + 1}`,
-            title,
-            uri,
-            category: classifyPlaceCategory(title),
-            note: snippets[0] || (language === 'hi' ? 'Google Maps द्वारा सत्यापित स्थान' : 'Verified place via Google Maps Grounding'),
-            reviewSnippets: snippets,
-          };
-        })
-        .filter((place) => {
-          if (seenUris.has(place.uri)) {
-            return false;
-          }
-          seenUris.add(place.uri);
-          return true;
-        })
-        .slice(0, 9);
+async function handleGrapFeedRequest(req: Request, res: Response): Promise<void> {
+  const ai = enforceRateAndClient(
+    req,
+    res,
+    'Search grounding is unavailable; showing CPCB/CAQM baseline guidance.'
+  );
+  if (!ai) {
+    return;
+  }
 
-      res.json({
-        summaryText,
-        places,
-        fetchedAt: new Date().toISOString(),
-      });
-    } catch (error) {
-      res.status(502).json({
-        error: redactSensitiveError(error, 'Unable to load Google Maps grounding data right now.'),
-      });
-    }
-  });
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const cityName = sanitizeText(body.cityName, 80) || 'Delhi NCR';
+  const language: 'en' | 'hi' = body.language === 'hi' ? 'hi' : 'en';
+  const currentAqi = sanitizeNumber(body.indianAqi, 0, 500, 320);
 
-  // 3. Google Search Grounding: Live Smog & GRAP Advisory Feed
-  app.post('/api/grap-feed', async (req, res) => {
-    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
-    const limiter = getClientLimiter(clientIp);
-    if (!limiter.recordCall()) {
-      res.status(429).json({ error: 'Rate limit exceeded. Please wait a moment.' });
-      return;
-    }
+  const prompt =
+    language === 'hi'
+      ? `${cityName} और दिल्ली-एनसीआर में आज के नवीनतम वायु प्रदूषण अपडेट, CAQM GRAP (Graded Response Action Plan) प्रतिबंध, स्कूलों की छुट्टी या हाइब्रिड क्लास के आदेश, और हवा की गति/मौसम पूर्वानुमान का संक्षिप्त सारांश 3-4 स्पष्ट बिंदुओं में सरल हिंदी में दें। वर्तमान AQI लगभग ${currentAqi} है।`
+      : `Provide a concise, factual 4-bullet update for ${cityName} covering: (1) Latest CAQM GRAP (Graded Response Action Plan) stage and vehicle/construction restrictions, (2) Any school closures, timing changes, or hybrid class advisories, (3) Current wind speed and smog dispersion forecast from IMD/SAFAR. Keep it factual and brief.`;
 
-    const ai = getGenAIClient();
-    if (!ai) {
-      res.status(503).json({
-        error: 'Search grounding is unavailable; showing CPCB/CAQM baseline guidance.',
-      });
-      return;
-    }
+  try {
+    const response = await ai.models.generateContent({
+      model: GEMINI_MODEL,
+      contents: prompt,
+      config: {
+        tools: [{ googleSearch: {} }],
+      },
+    });
 
-    const body = (req.body ?? {}) as Record<string, unknown>;
-    const cityName = sanitizeText(body.cityName, 80) || 'Delhi NCR';
-    const language = body.language === 'hi' ? 'hi' : 'en';
-    const currentAqi = sanitizeNumber(body.indianAqi, 0, 500, 320);
+    const summaryText = sanitizeText(response.text ?? '', 1400);
+    const rawChunks = (response.candidates?.[0]?.groundingMetadata?.groundingChunks ??
+      []) as RawGroundingChunk[];
+    const sources = extractWebSources(rawChunks);
 
-    const prompt =
-      language === 'hi'
-        ? `${cityName} और दिल्ली-एनसीआर में आज के नवीनतम वायु प्रदूषण अपडेट, CAQM GRAP (Graded Response Action Plan) प्रतिबंध, स्कूलों की छुट्टी या हाइब्रिड क्लास के आदेश, और हवा की गति/मौसम पूर्वानुमान का संक्षिप्त सारांश 3-4 स्पष्ट बिंदुओं में सरल हिंदी में दें। वर्तमान AQI लगभग ${currentAqi} है।`
-        : `Provide a concise, factual 4-bullet update for ${cityName} covering: (1) Latest CAQM GRAP (Graded Response Action Plan) stage and vehicle/construction restrictions, (2) Any school closures, timing changes, or hybrid class advisories, (3) Current wind speed and smog dispersion forecast from IMD/SAFAR. Keep it factual and brief.`;
+    res.json({
+      summaryText,
+      sources,
+      fetchedAt: new Date().toISOString(),
+    });
+  } catch (error) {
+    res.status(502).json({
+      error: redactSensitiveError(error, 'Unable to load live search advisories right now.'),
+    });
+  }
+}
 
-    try {
-      const response = await ai.models.generateContent({
-        model: GEMINI_MODEL,
-        contents: prompt,
-        config: {
-          tools: [{ googleSearch: {} }],
-        },
-      });
+async function handleChatRequest(req: Request, res: Response): Promise<void> {
+  const ai = enforceRateAndClient(req, res, 'Chat assistant is running in offline mode.');
+  if (!ai) {
+    return;
+  }
 
-      const summaryText = sanitizeText(response.text ?? '', 1400);
-      const rawChunks = (response.candidates?.[0]?.groundingMetadata?.groundingChunks ??
-        []) as RawGroundingChunk[];
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const message = sanitizeText(body.message, 500);
+  if (!message) {
+    res.status(400).json({ error: 'Please enter a question.' });
+    return;
+  }
 
-      const seen = new Set<string>();
-      const sources = rawChunks
-        .filter((chunk) => Boolean(chunk.web?.uri && isSafeExternalUrl(chunk.web.uri)))
-        .map((chunk) => ({
-          title: sanitizeText(chunk.web?.title, 100) || 'Verified News Source',
-          uri: chunk.web?.uri?.trim() ?? '',
-        }))
-        .filter((src) => {
-          if (seen.has(src.uri)) {
-            return false;
-          }
-          seen.add(src.uri);
-          return true;
-        })
-        .slice(0, 6);
+  const profile = validateHouseholdProfile(body.profile);
+  const language: 'en' | 'hi' = body.language === 'hi' ? 'hi' : 'en';
+  const readingObj = (body.reading ?? {}) as Record<string, unknown>;
+  const cityName =
+    sanitizeText(language === 'hi' ? readingObj.cityNameHi : readingObj.cityNameEn, 80) ||
+    profile.cityId;
+  const indianAqi = sanitizeNumber(readingObj.indianAqi, 0, 500, 320);
+  const pm25 = sanitizeNumber(readingObj.pm25, 0, 1200, 180);
+  const pm10 = sanitizeNumber(readingObj.pm10, 0, 1800, 290);
+  const no2 = sanitizeNumber(readingObj.no2, 0, 800, 65);
 
-      res.json({
-        summaryText,
-        sources,
-        fetchedAt: new Date().toISOString(),
-      });
-    } catch (error) {
-      res.status(502).json({
-        error: redactSensitiveError(error, 'Unable to load live search advisories right now.'),
-      });
-    }
-  });
+  const rawHistory = Array.isArray(body.history) ? body.history.slice(-6) : [];
+  const formattedHistory = rawHistory
+    .map((entry) => {
+      if (!entry || typeof entry !== 'object') {
+        return null;
+      }
+      const item = entry as { role?: unknown; text?: unknown };
+      const role = item.role === 'assistant' ? 'VayuMitra' : 'User';
+      const text = sanitizeText(item.text, 360);
+      return text ? `${role}: ${text}` : null;
+    })
+    .filter(Boolean)
+    .join('\n');
 
-  // 4. Context-Aware "VayuMitra" Chatbot Endpoint (gemini-2.5-flash)
-  app.post('/api/chat', async (req, res) => {
-    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
-    const limiter = getClientLimiter(clientIp);
-    if (!limiter.recordCall()) {
-      res.status(429).json({ error: 'Too many messages. Please wait a few seconds.' });
-      return;
-    }
-
-    const ai = getGenAIClient();
-    if (!ai) {
-      res.status(503).json({ error: 'Chat assistant is running in offline mode.' });
-      return;
-    }
-
-    const body = (req.body ?? {}) as Record<string, unknown>;
-    const message = sanitizeText(body.message, 500);
-    if (!message) {
-      res.status(400).json({ error: 'Please enter a question.' });
-      return;
-    }
-
-    const profile = validateHouseholdProfile(body.profile);
-    const language = body.language === 'hi' ? 'hi' : 'en';
-    const readingObj = (body.reading ?? {}) as Record<string, unknown>;
-    const cityName =
-      sanitizeText(language === 'hi' ? readingObj.cityNameHi : readingObj.cityNameEn, 80) ||
-      profile.cityId;
-    const indianAqi = sanitizeNumber(readingObj.indianAqi, 0, 500, 320);
-    const pm25 = sanitizeNumber(readingObj.pm25, 0, 1200, 180);
-    const pm10 = sanitizeNumber(readingObj.pm10, 0, 1800, 290);
-    const no2 = sanitizeNumber(readingObj.no2, 0, 800, 65);
-
-    const rawHistory = Array.isArray(body.history) ? body.history.slice(-6) : [];
-    const formattedHistory = rawHistory
-      .map((entry) => {
-        if (!entry || typeof entry !== 'object') {
-          return null;
-        }
-        const item = entry as { role?: unknown; text?: unknown };
-        const role = item.role === 'assistant' ? 'VayuMitra' : 'User';
-        const text = sanitizeText(item.text, 360);
-        return text ? `${role}: ${text}` : null;
-      })
-      .filter(Boolean)
-      .join('\n');
-
-    const systemInstruction = `You are VayuMitra, a compassionate, science-backed Indian air quality and winter smog advisor inside VayuRaksha AI.
+  const systemInstruction = `You are VayuMitra, a compassionate, science-backed Indian air quality and winter smog advisor inside VayuRaksha AI.
 Always tailor your answer directly to the household's live context below:
 - Location: ${cityName}
 - Live Telemetry: Indian NAQI ${indianAqi}, PM2.5 ${pm25} µg/m³, PM10 ${pm10} µg/m³, NO2 ${no2} µg/m³
@@ -502,34 +508,67 @@ Rules:
 - Keep replies practical, accurate, under 140 words, and free of HTML or markdown code blocks.
 - For acute breathing emergencies, advise consulting a physician immediately.`;
 
-    const contents = formattedHistory
-      ? `Recent conversation:\n${formattedHistory}\n\nUser question: ${message}`
-      : message;
+  const contents = formattedHistory
+    ? `Recent conversation:\n${formattedHistory}\n\nUser question: ${message}`
+    : message;
 
-    try {
-      const response = await ai.models.generateContent({
-        model: GEMINI_MODEL,
-        contents,
-        config: {
-          systemInstruction,
-        },
-      });
+  try {
+    const response = await ai.models.generateContent({
+      model: GEMINI_MODEL,
+      contents,
+      config: { systemInstruction },
+    });
 
-      const reply = sanitizeText(response.text ?? '', 1200);
-      if (!reply) {
-        res.status(502).json({ error: 'Unable to compose a response right now.' });
-        return;
-      }
-
-      res.json({
-        reply,
-        timestamp: new Date().toISOString(),
-      });
-    } catch (error) {
-      res.status(502).json({
-        error: redactSensitiveError(error, 'VayuMitra is temporarily busy. Please try again.'),
-      });
+    const reply = sanitizeText(response.text ?? '', 1200);
+    if (!reply) {
+      res.status(502).json({ error: 'Unable to compose a response right now.' });
+      return;
     }
+
+    res.json({
+      reply,
+      timestamp: new Date().toISOString(),
+    });
+  } catch (error) {
+    res.status(502).json({
+      error: redactSensitiveError(error, 'VayuMitra is temporarily busy. Please try again.'),
+    });
+  }
+}
+
+async function startServer(): Promise<void> {
+  const app = express();
+  app.disable('x-powered-by');
+  app.use(express.json({ limit: '16kb' }));
+
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=()');
+    if (req.path.startsWith('/api') || process.env.NODE_ENV === 'production') {
+      res.setHeader('X-Frame-Options', 'DENY');
+    }
+    next();
+  });
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ status: 'ok' });
+  });
+
+  app.post('/api/advice', (req, res) => {
+    void handleAdviceRequest(req, res);
+  });
+
+  app.post('/api/maps-safe-zones', (req, res) => {
+    void handleMapsSafeZonesRequest(req, res);
+  });
+
+  app.post('/api/grap-feed', (req, res) => {
+    void handleGrapFeedRequest(req, res);
+  });
+
+  app.post('/api/chat', (req, res) => {
+    void handleChatRequest(req, res);
   });
 
   if (process.env.NODE_ENV !== 'production') {

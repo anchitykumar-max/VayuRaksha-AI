@@ -1,92 +1,127 @@
 # VayuRaksha AI — Urban Air Quality & Winter Smog Assistant
 
-VayuRaksha AI is a production-grade React, TypeScript, and Tailwind CSS dashboard engineered for Indian households and Resident Welfare Associations (RWAs) navigating severe winter smog. It combines live Open-Meteo Air Quality telemetry, deterministic environmental health calculators, bilingual English/हिन्दी guidance, Google Maps Grounding safe-zone discovery, Google Search Grounding GRAP advisories, the context-aware **VayuMitra** AI chatbot, and 256-bit AES-GCM encrypted session storage.
+VayuRaksha AI is an enterprise-grade, bilingual (English / हिन्दी) React, TypeScript, and Tailwind CSS dashboard built to help Indian households, commuters, and Resident Welfare Associations (RWAs) respond to severe winter air pollution with medically grounded precautions, quantified low-emission daily swaps, and verifiable hyper-local data.
 
 ---
 
-## Architecture Overview
+## 1. Chosen Vertical
+
+**Environmental Health, Urban Air Quality & Climate Action (Indian Winter Smog Crisis)**
+
+Every winter, North Indian urban corridors (Delhi NCR, Gurugram, Noida, Ghaziabad, Lucknow, Patna) and major metros (Mumbai, Kolkata) experience hazardous PM2.5 and PM10 spikes triggered by thermal inversion, vehicular NO2, biomass/waste burning, and indoor combustion. Most families lack affordable air purifiers, actionable exposure math, or localized Hindi guidance. VayuRaksha AI bridges live environmental telemetry with practical, zero-cost household and community interventions.
+
+---
+
+## 2. Approach & Logic
+
+VayuRaksha AI follows a **hybrid deterministic + grounded GenAI architecture**:
+
+1. **Deterministic Environmental Physics & Math (`src/utils/impactCalculator.ts`)**:
+   - **Indian CPCB NAQI Engine**: Computes official 0–500 National Air Quality Index sub-indices across PM2.5, PM10, and NO2 breakpoints rather than relying solely on US AQI.
+   - **Berkeley Earth Cigarette Equivalence**: Translates ambient PM2.5 (`µg/m³ / 22`) into intuitive daily cigarette equivalents alongside an indoor exposure modifier accounting for purifier type (`None`, `Budget DIY`, `True HEPA`) and indoor pollution habits (`Agarbatti/Dhoop`, unvented gas cooking, dry sweeping, peak-hour window ventilation).
+   - **Quantified Swap Engine**: Deterministically calculates daily `g CO2` saved, `µg/m³ PM2.5` avoided, and monthly `₹` savings across commute, indoor, and energy/waste habits so figures remain mathematically grounded and auditable.
+2. **Grounded Generative AI (`server.ts` + `gemini-2.5-flash`)**:
+   - **Structured 5-Card Action Plan (`POST /api/advice`)**: Uses `@google/genai` with `responseMimeType: "application/json"` and a strict `responseSchema` grounded in the deterministic metrics.
+   - **Google Maps Grounding (`POST /api/maps-safe-zones`)**: Uses `tools: [{ googleMaps: {} }]` + `retrievalConfig.latLng` to retrieve verified nearby parks, Metro stations, and indoor clean-air shelters with clickable `groundingChunks.maps.uri` citations.
+   - **Google Search Grounding (`POST /api/grap-feed`)**: Uses `tools: [{ googleSearch: {} }]` to pull real-time CAQM GRAP (Stages I–IV) restrictions, school closure/hybrid orders, and wind dispersion updates with verifiable `groundingChunks.web.uri` links.
+   - **Context-Aware VayuMitra Chatbot (`POST /api/chat`)**: Automatically injects the user's selected city, live AQI/PM2.5/NO2 readings, purifier status, vulnerable members, and language into `systemInstruction`.
+3. **Graceful Deterministic Fallback**: Every AI and live telemetry workflow degrades seamlessly to a comprehensive rule-based engine if offline, rate-limited, or running without an API key—ensuring zero crashes or unhandled promise rejections.
+
+---
+
+## 3. How the Solution Works
 
 ```text
-├── server.ts                         # Express + Vite server: /api/advice, /api/maps-safe-zones, /api/grap-feed, /api/chat
+├── server.ts                         # Express + Vite server with 16kb limit, security headers & 4 Gemini endpoints
+├── vercel.json                       # Deployment security headers (nosniff, DENY, Referrer-Policy) & SPA rewrites
 ├── src/
-│   ├── types/airQuality.ts           # Strict TypeScript interfaces & domain union types (zero `any`)
-│   ├── data/citiesAndPresets.ts      # 9 Indian city stations, 4 winter smog scenario presets, EN/HI dictionary
+│   ├── types/airQuality.ts           # Strict TypeScript domain interfaces (zero `any`)
+│   ├── data/citiesAndPresets.ts      # 9 Indian city stations, 4 winter smog presets, full EN/HI dictionary
 │   ├── utils/
-│   │   ├── impactCalculator.ts       # Pure CPCB NAQI, Berkeley Earth cigarette equivalent & CO2/PM2.5/INR math
-│   │   ├── impactCalculator.test.ts  # Vitest suite covering edge cases, negative inputs & AQI brackets
-│   │   ├── security.ts               # 256-bit AES-GCM Web Crypto storage, XSS sanitization, URL guard, Anti-Leak Shield
-│   │   └── security.test.ts          # Vitest suite for AES-256-GCM, tamper checks, secret redaction & XSS stripping
+│   │   ├── impactCalculator.ts       # Pure CPCB NAQI, cigarette equivalent & CO2/PM2.5/INR calculations
+│   │   ├── impactCalculator.test.ts  # Boundary & branch unit tests (0, 50, 100, 200, 300, 400, 500+)
+│   │   ├── security.ts               # Web Crypto 256-bit AES-GCM storage, XSS/URL guards, Anti-Leak Shield
+│   │   └── security.test.ts          # Encryption, tamper rejection, XSS, URL safety & rate-limiter tests
 │   ├── services/
-│   │   ├── aqiService.ts             # Memoized + AES-256 cached Open-Meteo Air Quality fetcher (AbortController)
-│   │   ├── geminiService.ts          # Rate-limited /api/advice client + full deterministic bilingual fallback
-│   │   └── groundingService.ts       # Google Maps Grounding, Google Search Grounding & VayuMitra Chat clients
+│   │   ├── aqiService.ts             # Memoized + AES-256 cached Open-Meteo fetcher with AbortController timeout
+│   │   ├── aqiService.test.ts        # Live fetch, encrypted cache, malformed JSON & timeout unit tests
+│   │   ├── geminiService.ts          # Rate-limited /api/advice client + deterministic bilingual fallback
+│   │   └── groundingService.ts       # Google Maps Grounding, Search Grounding & VayuMitra Chat clients
 │   └── components/
-│       ├── Header.tsx                # Top bar with "256-Bit AES Encrypted Session" shield & "Wipe Encrypted Data" button
-│       ├── ScenarioBar.tsx           # 4 one-click real-life Indian smog scenario presets
-│       ├── ProfilerForm.tsx          # Household vulnerability, purifier, commute & indoor habit profiler
-│       ├── ImpactDashboard.tsx       # Live AQI telemetry strip + 5 structured action cards (aria-live)
-│       ├── SafeZoneExplorer.tsx      # Interactive India AQI Hotspot Map & Google Maps Grounding safe-zone explorer
-│       ├── GrapAdvisoryFeed.tsx      # Live Smog & GRAP Advisory Feed using Google Search Grounding + source links
-│       ├── VayuMitraChat.tsx         # Collapsible context-aware Gemini 2.5 Flash chatbot synced with live profile/AQI
-│       └── CommunityModal.tsx        # Accessible bilingual RWA WhatsApp circular & checklist modal
+│       ├── Header.tsx                # Top bar with "256-Bit AES Encrypted Session" badge & "Wipe Encrypted Data"
+│       ├── ScenarioBar.tsx           # 4 one-click real-life Indian winter smog scenario presets
+│       ├── ProfilerForm.tsx          # Household vulnerability, purifier, commute, indoor & RWA profiler
+│       ├── ImpactDashboard.tsx       # Live AQI telemetry strip + 5 structured action cards
+│       ├── GrapAdvisoryFeed.tsx      # Live Smog & GRAP Advisory Feed with verifiable source links
+│       ├── SafeZoneExplorer.tsx      # Lazy-loaded India AQI Hotspot Map & Google Maps Safe-Zone Explorer
+│       ├── CommunityModal.tsx        # Lazy-loaded bilingual English/हिन्दी RWA WhatsApp notice modal
+│       └── VayuMitraChat.tsx         # Lazy-loaded collapsible context-aware AI assistant
 ```
 
-### Core Capabilities
-1. **Hyper-Local Live AQI & Scenario Engine**: Integrates the free Open-Meteo Air Quality API across 9 Indian monitoring zones with CPCB NAQI sub-index calculation and 4 one-click real-life winter smog presets.
-2. **5-Card Structured Action Plan (`gemini-2.5-flash`)**:
-   - **01. Health & Exposure Risk Alert**: Vulnerable-group precautions, estimated indoor PM2.5, safe ventilation window, and Berkeley Earth cigarette equivalent (`PM2.5 / 22`).
-   - **02. Low-Emission Daily Routine Swaps**: 3 quantified commute, indoor, and energy swaps displaying exact `g CO2/day`, `µg/m³ PM2.5 avoided`, and monthly `₹` savings.
-   - **03. Zero-Cost Indoor Air Quality Hacks**: Purifier-aware fixes including damp-towel door sealing, budget DIY HEPA fan setups, wet mopping vs. dry sweeping, kitchen exhaust timing, and NASA-recommended plants (Areca Palm, Snake Plant).
-   - **04. Why Your Choice Matters**: Science-backed cause-and-effect breakdown linking habits to respiratory inflammation and neighborhood emissions.
-   - **05. Community & RWA Action Kit**: Ready-to-copy English and हिन्दी WhatsApp circulars to stop winter leaf/waste burning and launch society carpooling.
-3. **Interactive Google Maps AQI & Safe-Zone Explorer**: Plots live AQI hotspots across New Delhi, Gurugram, Noida, Lucknow, and Mumbai on an interactive map and uses server-side **Google Maps Grounding** (`tools: [{ googleMaps: {} }]` + `retrievalConfig.latLng`) to surface verified nearby clean-air parks, Metro stations, and indoor shelters with clickable Google Maps place URLs.
-4. **Live Smog & GRAP Advisory Feed**: Uses server-side **Google Search Grounding** (`tools: [{ googleSearch: {} }]`) to surface active CAQM GRAP restrictions, school closure/hybrid advisories, and IMD wind/dispersion forecasts alongside verifiable source links.
-5. **Context-Aware "VayuMitra" Chatbot**: Collapsible Gemini 2.5 Flash assistant automatically synchronized with the user's selected city, live AQI/PM2.5/NO2 readings, purifier status, vulnerable household members, and active language (`en` / `hi`).
+### User Flow
+1. **Instant Scenario Testing or Live City Selection**: Users click one of 4 realistic Indian winter smog presets (e.g., *Severe Delhi Smog AQI 460 — Family with Elderly & Infant, No Air Purifier*) or select any of 9 Indian cities to fetch live Open-Meteo PM2.5, PM10, NO2, and US/Indian AQI data.
+2. **Household Profiling & Bilingual Toggle**: Families toggle vulnerable groups, purifier availability, commute mode/distance, indoor habits, and optional RWA name—switching seamlessly between **English** and **हिन्दी**.
+3. **Actionable 5-Card Plan, GRAP Feed & Safe-Zone Explorer**: Users receive urgent medical alerts, 3 quantified routine swaps, zero-cost IAQ fixes, lung/neighborhood science explainers, ready-to-copy bilingual RWA WhatsApp circulars, live GRAP updates, and nearby safe zones via Google Maps Grounding.
+4. **Follow-Up Guidance**: Users open **VayuMitra AI** to ask personalized follow-up questions with full live profile and AQI context.
 
 ---
 
-## Security Implementation (256-Bit AES-GCM & Anti-Leak Shield)
+## 4. Security & Privacy Architecture
 
-- **Browser-Native 256-Bit AES-GCM Local Storage**: `src/utils/security.ts` uses `window.crypto.subtle` (`PBKDF2-HMAC-SHA256` with 15,000 iterations + per-record random 128-bit salt + per-record random 96-bit IV) to derive a 256-bit `AES-GCM` key for encrypting `localStorage` preferences and cached station data (`aes256:<envelope>`). GCM authentication tags automatically reject tampered ciphertexts.
-- **Visible Session Shield & One-Click Erasure**: The header displays a **"256-Bit AES Encrypted Session"** status indicator alongside a **"Wipe Encrypted Data"** button that immediately purges all encrypted localStorage entries and in-memory AQI caches.
-- **Anti-Leak Shield & Server-Side Key Isolation**: `GEMINI_API_KEY` is accessed strictly inside server-side `server.ts` (`process.env.GEMINI_API_KEY`) and is never hardcoded, bundled into client code, or logged. `redactSensitiveError()` and `containsSensitiveSecret()` scrub accidental API key patterns (`AIza...`, `sk-...`, `Bearer ...`, `GEMINI_API_KEY=...`) from any error messages before returning responses.
-- **XSS Prevention & External URL Validation**: All user inputs, chat prompts, and AI outputs pass through `sanitizeText()` and `validateHouseholdProfile()`, stripping HTML/script tags, inline event handlers, and dangerous protocols. Every Grounding link (`maps.uri`, `web.uri`) is validated with `isSafeExternalUrl()` (`https:` / `http:` only) before rendering.
-- **Rate Limiting, Timeouts & Resilient Fallback**: Sliding-window rate limiters protect all client and server routes, all outbound fetches use `AbortController` timeouts, and every AI/grounding workflow falls back deterministically so the app never crashes offline or without an API key.
-
----
-
-## Prompt Engineering & Grounding Strategy
-
-- **`POST /api/advice` (Structured JSON)**: Invokes `gemini-2.5-flash` with `responseMimeType: "application/json"` and a strict `responseSchema` (`Type.OBJECT` / `Type.ARRAY` / `Type.NUMBER` / `Type.STRING`) grounded in deterministic CPCB/CO2/INR baseline metrics.
-- **`POST /api/maps-safe-zones` (Google Maps Grounding)**: Invokes `gemini-2.5-flash` with `tools: [{ googleMaps: {} }]` and `toolConfig.retrievalConfig.latLng` (without `responseMimeType`/`responseSchema`, per SDK rules) and extracts `groundingChunks.maps.uri`, `title`, and `placeAnswerSources.reviewSnippets`.
-- **`POST /api/grap-feed` (Google Search Grounding)**: Invokes `gemini-2.5-flash` with `tools: [{ googleSearch: {} }]` and extracts verifiable `groundingChunks.web.uri` & `title` citations.
-- **`POST /api/chat` (VayuMitra Assistant)**: Injects sanitized live city AQI, household vulnerability profile, and recent 6-turn history into `systemInstruction` for concise, bilingual follow-up answers.
+- **Zero Hardcoded Secrets & Server-Side Key Isolation**: `GEMINI_API_KEY` is read strictly on the server via `process.env.GEMINI_API_KEY` in `server.ts`. No `.env` file or literal key exists anywhere in the repository; only `.env.example` is committed.
+- **256-Bit AES-GCM Encrypted Local Storage**: `src/utils/security.ts` uses browser-native Web Crypto API (`window.crypto.subtle`) with `PBKDF2-HMAC-SHA256` (15,000 iterations), per-record random 128-bit salts, and random 96-bit IVs to encrypt `localStorage` preferences and AQI caches (`aes256:<envelope>`). GCM authentication tags automatically reject tampered ciphertexts.
+- **Session Shield & One-Click Data Erasure**: The header displays a **"256-Bit AES Encrypted Session"** status indicator and a **"Wipe Encrypted Data"** button that immediately clears all encrypted `localStorage` keys and in-memory caches.
+- **Anti-Leak Shield**: `redactSensitiveError()` and `containsSensitiveSecret()` scrub key/token patterns and internal environment references before any error response leaves the server or reaches the UI.
+- **XSS Prevention & Strict URL Validation**: `sanitizeText()` and `validateHouseholdProfile()` strip `<script>`/`<style>`/`<iframe>` tags, HTML markup, inline event handlers, and unsafe URI schemes (`javascript:`, `data:`, `vbscript:`). No `dangerouslySetInnerHTML` or `eval()` is used anywhere. Every external link returned by Google Maps or Search Grounding is validated via `isSafeExternalUrl()`.
+- **HTTP Security Headers, Rate Limiting & Payload Caps**: `server.ts` and `vercel.json` enforce `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` (on `/api/*` and production builds), `Referrer-Policy: strict-origin-when-cross-origin`, and `Permissions-Policy`. Express caps JSON payloads at `16kb`, and sliding-window `RateLimiter` instances plus `AbortController` timeouts protect every route.
 
 ---
 
-## Local Setup & Test Execution
+## 5. Accessibility (WCAG 2.1 AA) & Performance
 
-1. **Install dependencies**:
-   ```bash
-   npm install
-   ```
-2. **Configure environment variables**:
-   Copy `.env.example` to `.env` and set `GEMINI_API_KEY` (or configure it in **Settings > Secrets**; deterministic fallbacks run automatically if omitted).
-3. **Run full-stack development server** (port `3000`):
-   ```bash
-   npm run dev
-   ```
-4. **Run automated Vitest unit tests**:
-   ```bash
-   npm test
-   ```
-5. **Type-check & build production bundle**:
-   ```bash
-   npm run lint
-   npm run build
-   ```
-## Assumptions Made
+- **Semantic HTML5 Landmarks**: Structured with `<header>`, `<nav>`, `<main tabIndex={-1}>`, `<section role="region">`, `<article>`, `<aside>`, and `<footer>`, plus a bilingual **Skip to main content** link and synchronized `<html lang="en|hi">`.
+- **Assistive Technology Support**: Dynamic telemetry, AI action plans, GRAP advisories, and chat logs use `aria-live="polite"` and `aria-busy` attributes; modals implement `role="dialog"`, `aria-modal="true"`, Escape-key closing, and focus management.
+- **Color-Blind Safe & High Contrast**: AQI severity and GRAP stages never rely on hue alone—every color token is paired with explicit bilingual text labels and progressbar ARIA values. Respects `prefers-reduced-motion`, visible `:focus-visible` rings, and `>= 40px` touch targets.
+- **Performance & Code Splitting**: Uses `React.memo`, `useMemo`, and `useCallback` across dashboard components, tabular numerals (`tabular-nums`) to eliminate layout jitter, and `React.lazy` + `Suspense` to code-split `SafeZoneExplorer`, `CommunityModal`, and `VayuMitraChat` from the initial bundle.
 
-- **Baseline Emission & Health Models**: Cigarette-equivalent exposure follows the Berkeley Earth rule of thumb (`1 cigarette ≈ 22 µg/m³ PM2.5` over 24 hours), and CO₂/INR savings assume standard Indian urban commute distances (15–20 km/day) and average grid/fuel emission factors.
-- **Outdoor-to-Indoor Infiltration**: Estimated indoor PM2.5 assumes typical Indian urban apartment ventilation (roughly 65–75% of outdoor PM2.5 without a HEPA purifier, reduced to ~15–20% with continuous HEPA filtration and door sealing).
-- **Resilient Offline Execution**: If `GEMINI_API_KEY` is omitted or rate-limited during automated evaluation, the app deterministically falls back to rule-based CPCB/WHO guidance so all UI flows and tests remain 100% functional.
+---
+
+## 6. Automated Testing
+
+The project uses **Vitest** (`npm test` -> `vitest run`) with 3 comprehensive test suites covering utilities and network services:
+
+- **`src/utils/impactCalculator.test.ts`**: Verifies exact CPCB NAQI boundary values (`0`, `50`, `100`, `200`, `300`, `400`, `500`, `>500`), PM10/NO2 sub-index dominance, bilingual severity mapping, Berkeley Earth cigarette equivalence, purifier/indoor exposure multipliers, all commute/indoor/energy swap branches in EN & HI, and negative/`NaN`/`Infinity` guards.
+- **`src/utils/security.test.ts`**: Verifies HTML/script/event-handler XSS stripping, empty/null/undefined input handling, strict allowlist validation, `javascript:`/`data:`/`vbscript:` URL blocking, Anti-Leak Shield error redaction, sliding-window rate-limiter throttling & reset, debounce timers, Web Crypto 256-bit AES-GCM non-deterministic encryption, GCM tamper rejection, XOR fallback, and encrypted `localStorage` round-trips & wiping.
+- **`src/services/aqiService.test.ts`**: Verifies live Open-Meteo query formatting, in-memory caching, `forceRefresh`, encrypted `localStorage` cache recovery, numeric clamping, malformed JSON / HTTP 503 resilience, network failure fallback, and `AbortController` timeout handling.
+
+### Local Setup & Verification Commands
+
+```bash
+# 1. Install dependencies
+npm install
+
+# 2. Configure environment (optional — deterministic fallback runs automatically)
+cp .env.example .env
+
+# 3. Start full-stack dev server (port 3000)
+npm run dev
+
+# 4. Run automated test suite
+npm test
+
+# 5. Run strict TypeScript check (zero errors/warnings)
+npm run lint
+
+# 6. Build production bundle
+npm run build
+```
+
+---
+
+## 7. Assumptions Made
+
+1. **Air Quality Methodology**: Indian National AQI (NAQI) is computed using official CPCB 24-hour linear interpolation breakpoints across PM2.5, PM10, and NO2 from Open-Meteo's current hourly atmospheric readings (`Asia/Kolkata` timezone).
+2. **Cigarette Equivalence & Exposure Estimates**: Daily cigarette equivalents follow the Berkeley Earth standard (`22 µg/m³ PM2.5 ≈ 1 cigarette/day`). Indoor PM2.5 multipliers (`0.35` True HEPA, `0.62` DIY HEPA, `0.90` no purifier, adjusted for indoor smoke/dust habits) are evidence-based household averages intended for preventive guidance rather than clinical measurement.
+3. **Commute & Cost Benchmarks**: CO2 and INR savings use standard Indian urban benchmarks (~165 g CO2/km petrol/diesel car, ~68 g/km two-wheeler, ~28–32 g/km Metro/EV, 22 working days/month, average urban fuel and transit fares).
+4. **Medical Disclaimer**: VayuRaksha AI provides informational environmental health guidance and is not a substitute for emergency medical care; users experiencing acute respiratory distress are advised to consult a physician immediately.
+5. **Offline & Keyless Portability**: When `GEMINI_API_KEY` is omitted or external APIs are unreachable (e.g., during automated CI evaluation), deterministic local engines supply complete bilingual guidance, curated safe-zone links, and CPCB/CAQM baseline protocols without errors.

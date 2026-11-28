@@ -181,11 +181,36 @@ export function sanitizeNumber(
   return Math.round(parsed * 100) / 100;
 }
 
+function pickAllowed<T extends string>(
+  value: unknown,
+  allowed: ReadonlySet<T>,
+  fallback: T
+): T {
+  return typeof value === 'string' && allowed.has(value as T) ? (value as T) : fallback;
+}
+
+function filterAllowed<T extends string>(
+  value: unknown,
+  allowed: ReadonlySet<T>,
+  fallback: readonly T[]
+): T[] {
+  if (!Array.isArray(value)) {
+    return [...fallback];
+  }
+  const unique = new Set<T>();
+  for (const item of value) {
+    if (typeof item === 'string' && allowed.has(item as T)) {
+      unique.add(item as T);
+    }
+  }
+  return Array.from(unique);
+}
+
 /**
  * Validates and normalizes an untrusted HouseholdProfile object against strict allowlists.
  */
 export function validateHouseholdProfile(input: unknown): HouseholdProfile {
-  const defaultProfile: HouseholdProfile = {
+  const defaults: HouseholdProfile = {
     cityId: 'delhi-anand-vihar',
     vulnerableGroups: ['elderly', 'infants'],
     purifierStatus: 'none',
@@ -197,73 +222,36 @@ export function validateHouseholdProfile(input: unknown): HouseholdProfile {
   };
 
   if (!input || typeof input !== 'object') {
-    return defaultProfile;
+    return defaults;
   }
 
   const candidate = input as Partial<Record<keyof HouseholdProfile, unknown>>;
 
-  const cityId: CityId =
-    typeof candidate.cityId === 'string' && VALID_CITIES.has(candidate.cityId as CityId)
-      ? (candidate.cityId as CityId)
-      : defaultProfile.cityId;
-
-  const purifierStatus: PurifierStatus =
-    typeof candidate.purifierStatus === 'string' &&
-    VALID_PURIFIERS.has(candidate.purifierStatus as PurifierStatus)
-      ? (candidate.purifierStatus as PurifierStatus)
-      : defaultProfile.purifierStatus;
-
-  const commuteMode: CommuteMode =
-    typeof candidate.commuteMode === 'string' &&
-    VALID_COMMUTES.has(candidate.commuteMode as CommuteMode)
-      ? (candidate.commuteMode as CommuteMode)
-      : defaultProfile.commuteMode;
-
-  const vulnerableGroups: VulnerableGroup[] = Array.isArray(candidate.vulnerableGroups)
-    ? Array.from(
-        new Set(
-          candidate.vulnerableGroups.filter(
-            (item): item is VulnerableGroup =>
-              typeof item === 'string' && VALID_VULNERABLE_GROUPS.has(item as VulnerableGroup)
-          )
-        )
-      )
-    : defaultProfile.vulnerableGroups;
-
-  const indoorHabits: IndoorHabit[] = Array.isArray(candidate.indoorHabits)
-    ? Array.from(
-        new Set(
-          candidate.indoorHabits.filter(
-            (item): item is IndoorHabit =>
-              typeof item === 'string' && VALID_INDOOR_HABITS.has(item as IndoorHabit)
-          )
-        )
-      )
-    : defaultProfile.indoorHabits;
-
-  const energyWasteHabits: EnergyWasteHabit[] = Array.isArray(candidate.energyWasteHabits)
-    ? Array.from(
-        new Set(
-          candidate.energyWasteHabits.filter(
-            (item): item is EnergyWasteHabit =>
-              typeof item === 'string' && VALID_ENERGY_HABITS.has(item as EnergyWasteHabit)
-          )
-        )
-      )
-    : defaultProfile.energyWasteHabits;
-
-  const dailyCommuteKm = sanitizeNumber(candidate.dailyCommuteKm, 0, 200, 20);
-  const societyName = sanitizeText(candidate.societyName, 80);
-
   return {
-    cityId,
-    vulnerableGroups,
-    purifierStatus,
-    commuteMode,
-    dailyCommuteKm,
-    indoorHabits,
-    energyWasteHabits,
-    societyName,
+    cityId: pickAllowed(candidate.cityId, VALID_CITIES, defaults.cityId),
+    vulnerableGroups: filterAllowed(
+      candidate.vulnerableGroups,
+      VALID_VULNERABLE_GROUPS,
+      defaults.vulnerableGroups
+    ),
+    purifierStatus: pickAllowed(
+      candidate.purifierStatus,
+      VALID_PURIFIERS,
+      defaults.purifierStatus
+    ),
+    commuteMode: pickAllowed(candidate.commuteMode, VALID_COMMUTES, defaults.commuteMode),
+    dailyCommuteKm: sanitizeNumber(candidate.dailyCommuteKm, 0, 200, 20),
+    indoorHabits: filterAllowed(
+      candidate.indoorHabits,
+      VALID_INDOOR_HABITS,
+      defaults.indoorHabits
+    ),
+    energyWasteHabits: filterAllowed(
+      candidate.energyWasteHabits,
+      VALID_ENERGY_HABITS,
+      defaults.energyWasteHabits
+    ),
+    societyName: sanitizeText(candidate.societyName, 80),
   };
 }
 
